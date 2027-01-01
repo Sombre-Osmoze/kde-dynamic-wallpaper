@@ -57,7 +57,8 @@ Full design in [`plugin/DESIGN.md`](plugin/DESIGN.md).
 ## Status
 
 - [x] Read HEIC frame count + parse the `h24` schedule (libheif + libplist)
-- [x] Frame decode (on demand, scaled to 2560px, cached PNG)
+- [x] Frame decode (on demand, screen-aware cap, cached PNG)
+- [x] Cache pruning (per source/size, 512 MB cap)
 - [x] `advance()` time-mode interpolation (t-sorted, midnight wrap)
 - [x] Worker-thread decode (QtConcurrent, generation-guarded)
 - [ ] Solar mode (QtPositioning)

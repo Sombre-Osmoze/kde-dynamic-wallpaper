@@ -88,6 +88,8 @@ private:
     void tryApplySnapshot();
     void setError(const QString &error);
     QString cacheDir() const;
+    QString frameCachePath(int index, int maxSize) const;
+    void pruneCache();
 
     QUrl m_source;
     Mode m_mode = Mode::Time;

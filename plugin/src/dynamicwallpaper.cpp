@@ -9,22 +9,43 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QTime>
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <vector>
 
 namespace {
 
-constexpr int kMaxFrameSize = 2560;
+// Fallback when no QGuiApplication/screens are available (headless tests).
+constexpr int kFallbackFrameSize = 2560;
+// Hard safety cap for the decoded-frame cache (current source only).
+constexpr qint64 kMaxCacheBytes = 512LL * 1024 * 1024;
+
+// Largest physical screen dimension across all screens (device pixels) so
+// frames are not upscaled on 4K/HiDPI displays.
+int screenAwareMaxFrameSize()
+{
+    int maxSize = 0;
+    if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        const QList<QScreen *> screens = app->screens();
+        for (QScreen *screen : screens) {
+            const QSize physical = screen->size() * screen->devicePixelRatio();
+            maxSize = std::max(maxSize, std::max(physical.width(), physical.height()));
+        }
+    }
+    return maxSize > 0 ? maxSize : kFallbackFrameSize;
+}
 
 using HeifContext = std::unique_ptr<heif_context, decltype(&heif_context_free)>;
 using HeifImageHandle = std::unique_ptr<heif_image_handle, decltype(&heif_image_handle_release)>;
@@ -177,6 +198,55 @@ QString DynamicWallpaper::cacheDir() const
         + QStringLiteral("/kde-dynamic-wallpaper");
 }
 
+QString DynamicWallpaper::frameCachePath(int index, int maxSize) const
+{
+    const QString sourceHash = QString::number(qHash(m_source.toLocalFile()), 16);
+    return QStringLiteral("%1/%2-%3-%4.png")
+        .arg(cacheDir(), sourceHash, QString::number(index), QString::number(maxSize));
+}
+
+void DynamicWallpaper::pruneCache()
+{
+    QDir dir(cacheDir());
+    if (!dir.exists()) {
+        return;
+    }
+
+    const QString currentPrefix =
+        QString::number(qHash(m_source.toLocalFile()), 16) + QLatin1Char('-');
+    const QString currentSuffix =
+        QLatin1Char('-') + QString::number(screenAwareMaxFrameSize()) + QStringLiteral(".png");
+    const QFileInfoList entries = dir.entryInfoList({QStringLiteral("*.png")}, QDir::Files);
+
+    // Drop frames from other wallpapers and stale sizes of the current source.
+    qint64 totalBytes = 0;
+    QFileInfoList kept;
+    kept.reserve(entries.size());
+    for (const QFileInfo &entry : entries) {
+        if (entry.fileName().startsWith(currentPrefix)
+            && entry.fileName().endsWith(currentSuffix)) {
+            totalBytes += entry.size();
+            kept.append(entry);
+        } else {
+            QFile::remove(entry.absoluteFilePath());
+        }
+    }
+
+    // Safety cap on the current source's cache (oldest frames first).
+    if (totalBytes > kMaxCacheBytes) {
+        std::sort(kept.begin(), kept.end(), [](const QFileInfo &left, const QFileInfo &right) {
+            return left.lastModified() < right.lastModified();
+        });
+        for (const QFileInfo &entry : kept) {
+            if (totalBytes <= kMaxCacheBytes) {
+                break;
+            }
+            totalBytes -= entry.size();
+            QFile::remove(entry.absoluteFilePath());
+        }
+    }
+}
+
 QUrl DynamicWallpaper::frameUrl(int index)
 {
     if (m_frameUrls.contains(index)) {
@@ -186,17 +256,15 @@ QUrl DynamicWallpaper::frameUrl(int index)
         return {};
     }
 
+    const int maxSize = screenAwareMaxFrameSize();
     const QByteArray path = QFile::encodeName(m_source.toLocalFile());
-    const QImage image = decodeFrame(path, index, kMaxFrameSize);
+    const QImage image = decodeFrame(path, index, maxSize);
     if (image.isNull()) {
         return {};
     }
 
-    const QString directory = cacheDir();
-    QDir().mkpath(directory);
-    const QString sourceHash = QString::number(qHash(m_source.toLocalFile()), 16);
-    const QString filePath =
-        QStringLiteral("%1/%2-%3.png").arg(directory, sourceHash, QString::number(index));
+    QDir().mkpath(cacheDir());
+    const QString filePath = frameCachePath(index, maxSize);
     if (!image.save(filePath, "PNG")) {
         return {};
     }
@@ -213,11 +281,10 @@ void DynamicWallpaper::ensureFrame(int index)
     }
     m_decoding.insert(index);
 
+    const int maxSize = screenAwareMaxFrameSize();
     const QByteArray path = QFile::encodeName(m_source.toLocalFile());
     const QString directory = cacheDir();
-    const QString sourceHash = QString::number(qHash(m_source.toLocalFile()), 16);
-    const QString filePath =
-        QStringLiteral("%1/%2-%3.png").arg(directory, sourceHash, QString::number(index));
+    const QString filePath = frameCachePath(index, maxSize);
     const quint64 generation = m_generation;
 
     auto *watcher = new QFutureWatcher<QUrl>(this);
@@ -236,9 +303,9 @@ void DynamicWallpaper::ensureFrame(int index)
             });
 
     // Decode off the GUI thread: a single 8K frame takes seconds on ARM.
-    watcher->setFuture(QtConcurrent::run([path, index, directory, filePath]() -> QUrl {
+    watcher->setFuture(QtConcurrent::run([path, index, directory, filePath, maxSize]() -> QUrl {
         QDir().mkpath(directory);
-        const QImage image = decodeFrame(path, index, kMaxFrameSize);
+        const QImage image = decodeFrame(path, index, maxSize);
         if (image.isNull() || !image.save(filePath, "PNG")) {
             return {};
         }
@@ -311,6 +378,7 @@ void DynamicWallpaper::reload()
     }
 
     m_frameCount = heif_context_get_number_of_top_level_images(context.get());
+    pruneCache();
 
     // Decode the schedule from the XMP `apple_desktop:h24` binary plist.
     heif_image_handle *rawHandle = nullptr;
