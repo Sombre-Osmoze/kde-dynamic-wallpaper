@@ -4,16 +4,21 @@
 #include <plist/plist.h>
 
 #include <QByteArray>
+#include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QTimer>
 
 #include <cstring>
 #include <vector>
 
 namespace {
+
+constexpr int kMaxFrameSize = 2560;
 
 // Return the raw XMP block from a HEIF image handle. HEIF stores XMP either as
 // a "XMP"-typed block or a "mime"-typed block with content "application/rdf+xml".
@@ -75,6 +80,60 @@ QJsonArray parseSchedule(const QByteArray &bplist)
     return out;
 }
 
+// Decode one frame (top-level image at `index`) to RGB and scale it down to
+// `maxSize` so we never keep full 8K frames in memory.
+QImage decodeFrame(const QByteArray &path, int index, int maxSize)
+{
+    heif_context *ctx = heif_context_alloc();
+    if (heif_context_read_from_file(ctx, path.constData(), nullptr).code != heif_error_Ok) {
+        heif_context_free(ctx);
+        return {};
+    }
+
+    const int count = heif_context_get_number_of_top_level_images(ctx);
+    if (index < 0 || index >= count) {
+        heif_context_free(ctx);
+        return {};
+    }
+    std::vector<heif_item_id> ids(static_cast<size_t>(count));
+    heif_context_get_list_of_top_level_image_IDs(ctx, ids.data(), count);
+
+    heif_image_handle *handle = nullptr;
+    heif_context_get_image_handle(ctx, ids[static_cast<size_t>(index)], &handle);
+    if (!handle) {
+        heif_context_free(ctx);
+        return {};
+    }
+
+    QImage result;
+    heif_image *img = nullptr;
+    if (heif_decode_image(handle, &img, heif_colorspace_RGB,
+                          heif_chroma_interleaved_RGB, nullptr).code == heif_error_Ok
+        && img) {
+        const int w = heif_image_get_width(img, heif_channel_interleaved);
+        const int h = heif_image_get_height(img, heif_channel_interleaved);
+        size_t stride = 0;
+        const uint8_t *plane =
+            heif_image_get_plane_readonly2(img, heif_channel_interleaved, &stride);
+        if (plane && w > 0 && h > 0) {
+            result = QImage(w, h, QImage::Format_RGB888);
+            const size_t rowBytes = static_cast<size_t>(w) * 3;
+            for (int y = 0; y < h; ++y) {
+                std::memcpy(result.scanLine(y), plane + static_cast<size_t>(y) * stride, rowBytes);
+            }
+        }
+        heif_image_release(img);
+    }
+    heif_image_handle_release(handle);
+    heif_context_free(ctx);
+
+    if (!result.isNull() && maxSize > 0
+        && (result.width() > maxSize || result.height() > maxSize)) {
+        result = result.scaled(maxSize, maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    return result;
+}
+
 } // namespace
 
 DynamicWallpaper::DynamicWallpaper(QObject *parent)
@@ -92,6 +151,40 @@ DynamicWallpaper::Mode DynamicWallpaper::mode() const { return m_mode; }
 DynamicSnapshot DynamicWallpaper::snapshot() const { return m_snapshot; }
 int DynamicWallpaper::frameCount() const { return m_frameCount; }
 QJsonArray DynamicWallpaper::schedule() const { return m_schedule; }
+
+QString DynamicWallpaper::cacheDir() const
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
+        + QStringLiteral("/kde-dynamic-wallpaper");
+}
+
+QUrl DynamicWallpaper::frameUrl(int index)
+{
+    if (m_frameUrls.contains(index)) {
+        return m_frameUrls.value(index);
+    }
+    if (m_source.isEmpty()) {
+        return {};
+    }
+
+    const QByteArray path = QFile::encodeName(m_source.toLocalFile());
+    const QImage img = decodeFrame(path, index, kMaxFrameSize);
+    if (img.isNull()) {
+        return {};
+    }
+
+    const QString dir = cacheDir();
+    QDir().mkpath(dir);
+    const QString key = QString::number(qHash(m_source.toLocalFile()), 16);
+    const QString file = QStringLiteral("%1/%2-%3.png").arg(dir, key, QString::number(index));
+    if (!img.save(file, "PNG")) {
+        return {};
+    }
+
+    const QUrl url = QUrl::fromLocalFile(file);
+    m_frameUrls.insert(index, url);
+    return url;
+}
 
 void DynamicWallpaper::setSource(const QUrl &source)
 {
@@ -117,6 +210,7 @@ void DynamicWallpaper::reload()
 {
     m_frameCount = 0;
     m_schedule = QJsonArray();
+    m_frameUrls.clear();
 
     const QByteArray path = QFile::encodeName(m_source.toLocalFile());
     heif_context *ctx = heif_context_alloc();

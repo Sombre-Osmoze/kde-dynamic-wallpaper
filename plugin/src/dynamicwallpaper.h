@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QJsonArray>
 #include <QObject>
 #include <QUrl>
@@ -61,6 +62,9 @@ public:
     int frameCount() const;
     QJsonArray schedule() const;
 
+    // Decode frame `index` on demand, cache it to disk, and return a file URL.
+    Q_INVOKABLE QUrl frameUrl(int index);
+
 signals:
     void sourceChanged();
     void modeChanged();
@@ -71,10 +75,12 @@ signals:
 private:
     void reload();
     void advance();  // pick current/next frame + blend factor for "now"
+    QString cacheDir() const;
 
     QUrl m_source;
     Mode m_mode = Time;
     DynamicSnapshot m_snapshot;
     int m_frameCount = 0;
     QJsonArray m_schedule;
+    QHash<int, QUrl> m_frameUrls;  // frame index -> cached file URL
 };
