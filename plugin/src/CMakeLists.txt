@@ -9,7 +9,11 @@ find_package(ECM REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick)
-find_package(Plasma REQUIRED)   # KF6 libplasma -> Plasma::Plasma (Plasma 6 only)
+qt_standard_project_setup()
+# Note: no libplasma link needed — the engine is a plain QObject, and the
+# WallpaperItem QML base type is provided by libplasma's runtime QML plugin.
+# Re-add `find_package(Plasma)` + `Plasma::Plasma` if Plasma::* C++ types are
+# ever used directly (then also install kf6-kconfig-devel).
 
 # macOS HEIC decode + the `apple_desktop:h24` schedule (binary plist)
 find_package(PkgConfig REQUIRED)
@@ -26,8 +30,6 @@ qt_add_qml_module(dynamicplugin
         dynamicwallpaper.cpp
         plugin.cpp
         dynamicwallpaper.h
-    QML_FILES
-        ../package/contents/ui/qmldir
 )
 
 target_link_libraries(dynamicplugin
@@ -36,7 +38,6 @@ target_link_libraries(dynamicplugin
         Qt6::Gui
         Qt6::Qml
         Qt6::Quick
-        Plasma::Plasma
         PkgConfig::LIBHEIF
         PkgConfig::LIBPLIST
 )

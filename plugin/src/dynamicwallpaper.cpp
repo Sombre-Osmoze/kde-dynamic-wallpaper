@@ -48,9 +48,8 @@ QByteArray readXmpBlock(heif_image_handle *handle)
 QJsonArray parseSchedule(const QByteArray &bplist)
 {
     plist_t root = nullptr;
-    if (plist_from_bin(bplist.constData(), static_cast<uint32_t>(bplist.size()), &root)
-            != PLIST_ERR_SUCCESS
-        || !root) {
+    plist_from_bin(bplist.constData(), static_cast<uint32_t>(bplist.size()), &root);
+    if (!root) {
         return {};
     }
 
@@ -131,8 +130,9 @@ void DynamicWallpaper::reload()
     m_frameCount = heif_context_get_number_of_top_level_images(ctx);
 
     // Decode the schedule from the XMP `apple_desktop:h24` binary plist.
-    heif_image_handle *handle = heif_context_get_primary_image_handle(ctx);
-    const QByteArray xmp = readXmpBlock(handle);
+    heif_image_handle *handle = nullptr;
+    heif_context_get_primary_image_handle(ctx, &handle);
+    const QByteArray xmp = handle ? readXmpBlock(handle) : QByteArray();
     if (!xmp.isEmpty()) {
         static const QRegularExpression h24(QStringLiteral("apple_desktop:h24=\"([^\"]+)\""));
         const auto match = h24.match(QString::fromUtf8(xmp));

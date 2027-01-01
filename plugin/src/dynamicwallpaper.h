@@ -12,9 +12,9 @@
  */
 struct DynamicSnapshot {
     Q_GADGET
-    Q_PROPERTY(QUrl bottom READ bottom CONSTANT)
-    Q_PROPERTY(QUrl top READ top CONSTANT)
-    Q_PROPERTY(qreal blendFactor READ blendFactor CONSTANT)
+    Q_PROPERTY(QUrl bottom MEMBER bottom CONSTANT)
+    Q_PROPERTY(QUrl top MEMBER top CONSTANT)
+    Q_PROPERTY(qreal blendFactor MEMBER blendFactor CONSTANT)
 
 public:
     QUrl bottom;      // current frame
