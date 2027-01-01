@@ -5,6 +5,7 @@
 #include <plist/plist.h>
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -29,7 +30,7 @@ namespace {
 
 // Fallback when no QGuiApplication/screens are available (headless tests).
 constexpr int kFallbackFrameSize = 2560;
-// Hard safety cap for the decoded-frame cache (current source only).
+// Hard safety cap for the decoded-frame cache (all wallpapers combined).
 constexpr qint64 kMaxCacheBytes = 512LL * 1024 * 1024;
 
 // Largest physical screen dimension across all screens (device pixels) so
@@ -164,6 +165,44 @@ QImage decodeFrame(const QByteArray &path, int index, int maxSize)
     return result;
 }
 
+// A cached frame is usable if it exists, is non-empty and has the PNG signature.
+bool isUsableCachedFrame(const QString &filePath)
+{
+    QFile file(filePath);
+    if (!file.exists() || file.size() <= 0 || !file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    static const QByteArray pngSignature = QByteArray::fromHex("89504e470d0a1a0a");
+    return file.read(pngSignature.size()) == pngSignature;
+}
+
+// Bump the modification time so the cache cap evicts the least recently used
+// frames first.
+void touchCachedFrame(const QString &filePath)
+{
+    QFile file(filePath);
+    if (file.open(QIODevice::ReadWrite)) {
+        file.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+    }
+}
+
+// Write the PNG to a temp file and rename it into place so an aborted write
+// can never leave a truncated file that a later run would reuse.
+bool saveFrameAtomically(const QImage &image, const QString &filePath)
+{
+    const QString temporaryPath = filePath + QStringLiteral(".tmp");
+    if (!image.save(temporaryPath, "PNG")) {
+        QFile::remove(temporaryPath);
+        return false;
+    }
+    QFile::remove(filePath);
+    if (!QFile::rename(temporaryPath, filePath)) {
+        QFile::remove(temporaryPath);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 DynamicWallpaper::DynamicWallpaper(QObject *parent)
@@ -212,38 +251,28 @@ void DynamicWallpaper::pruneCache()
         return;
     }
 
-    const QString currentPrefix =
-        QString::number(qHash(m_source.toLocalFile()), 16) + QLatin1Char('-');
-    const QString currentSuffix =
-        QLatin1Char('-') + QString::number(screenAwareMaxFrameSize()) + QStringLiteral(".png");
     const QFileInfoList entries = dir.entryInfoList({QStringLiteral("*.png")}, QDir::Files);
-
-    // Drop frames from other wallpapers and stale sizes of the current source.
     qint64 totalBytes = 0;
-    QFileInfoList kept;
-    kept.reserve(entries.size());
     for (const QFileInfo &entry : entries) {
-        if (entry.fileName().startsWith(currentPrefix)
-            && entry.fileName().endsWith(currentSuffix)) {
-            totalBytes += entry.size();
-            kept.append(entry);
-        } else {
-            QFile::remove(entry.absoluteFilePath());
-        }
+        totalBytes += entry.size();
+    }
+    if (totalBytes <= kMaxCacheBytes) {
+        return;
     }
 
-    // Safety cap on the current source's cache (oldest frames first).
-    if (totalBytes > kMaxCacheBytes) {
-        std::sort(kept.begin(), kept.end(), [](const QFileInfo &left, const QFileInfo &right) {
-            return left.lastModified() < right.lastModified();
-        });
-        for (const QFileInfo &entry : kept) {
-            if (totalBytes <= kMaxCacheBytes) {
-                break;
-            }
-            totalBytes -= entry.size();
-            QFile::remove(entry.absoluteFilePath());
+    // Keep caches of other wallpapers too (reused on activity switch); evict
+    // the least recently modified files until the total is under the cap.
+    QFileInfoList oldestFirst = entries;
+    std::sort(oldestFirst.begin(), oldestFirst.end(),
+              [](const QFileInfo &left, const QFileInfo &right) {
+                  return left.lastModified() < right.lastModified();
+              });
+    for (const QFileInfo &entry : oldestFirst) {
+        if (totalBytes <= kMaxCacheBytes) {
+            break;
         }
+        totalBytes -= entry.size();
+        QFile::remove(entry.absoluteFilePath());
     }
 }
 
@@ -257,15 +286,21 @@ QUrl DynamicWallpaper::frameUrl(int index)
     }
 
     const int maxSize = screenAwareMaxFrameSize();
+    const QString filePath = frameCachePath(index, maxSize);
+    if (isUsableCachedFrame(filePath)) {
+        touchCachedFrame(filePath);
+        const QUrl url = QUrl::fromLocalFile(filePath);
+        m_frameUrls.insert(index, url);
+        return url;
+    }
+
     const QByteArray path = QFile::encodeName(m_source.toLocalFile());
     const QImage image = decodeFrame(path, index, maxSize);
     if (image.isNull()) {
         return {};
     }
-
     QDir().mkpath(cacheDir());
-    const QString filePath = frameCachePath(index, maxSize);
-    if (!image.save(filePath, "PNG")) {
+    if (!saveFrameAtomically(image, filePath)) {
         return {};
     }
 
@@ -274,12 +309,39 @@ QUrl DynamicWallpaper::frameUrl(int index)
     return url;
 }
 
-void DynamicWallpaper::ensureFrame(int index)
+void DynamicWallpaper::ensureTargetFrames()
 {
-    if (index < 0 || m_frameUrls.contains(index) || m_decoding.contains(index)) {
+    if (m_targetBottom < 0 || m_targetTop < 0) {
         return;
     }
-    m_decoding.insert(index);
+
+    const int maxSize = screenAwareMaxFrameSize();
+    for (const int index : {m_targetBottom, m_targetTop}) {
+        if (m_frameUrls.contains(index)) {
+            continue;
+        }
+        const QString filePath = frameCachePath(index, maxSize);
+        if (isUsableCachedFrame(filePath)) {
+            touchCachedFrame(filePath);
+            m_frameUrls.insert(index, QUrl::fromLocalFile(filePath));
+        }
+    }
+
+    if (m_frameUrls.contains(m_targetBottom) && m_frameUrls.contains(m_targetTop)) {
+        return;
+    }
+    if (m_decodingIndex >= 0) {
+        // A serialised decode is in flight; it will call back into here.
+        return;
+    }
+
+    const int nextIndex = !m_frameUrls.contains(m_targetBottom) ? m_targetBottom : m_targetTop;
+    startDecode(nextIndex);
+}
+
+void DynamicWallpaper::startDecode(int index)
+{
+    m_decodingIndex = index;
 
     const int maxSize = screenAwareMaxFrameSize();
     const QByteArray path = QFile::encodeName(m_source.toLocalFile());
@@ -290,23 +352,25 @@ void DynamicWallpaper::ensureFrame(int index)
     auto *watcher = new QFutureWatcher<QUrl>(this);
     connect(watcher, &QFutureWatcher<QUrl>::finished, this,
             [this, watcher, index, generation]() {
-                m_decoding.remove(index);
-                const QUrl url = watcher->result();
                 watcher->deleteLater();
                 if (generation != m_generation) {
                     return;
                 }
+                m_decodingIndex = -1;
+                const QUrl url = watcher->result();
                 if (!url.isEmpty()) {
                     m_frameUrls.insert(index, url);
                 }
+                ensureTargetFrames();
                 tryApplySnapshot();
             });
 
     // Decode off the GUI thread: a single 8K frame takes seconds on ARM.
+    // Decodes are serialised (one in flight) to halve the transient 8K peak.
     watcher->setFuture(QtConcurrent::run([path, index, directory, filePath, maxSize]() -> QUrl {
         QDir().mkpath(directory);
         const QImage image = decodeFrame(path, index, maxSize);
-        if (image.isNull() || !image.save(filePath, "PNG")) {
+        if (image.isNull() || !saveFrameAtomically(image, filePath)) {
             return {};
         }
         return QUrl::fromLocalFile(filePath);
@@ -354,7 +418,7 @@ void DynamicWallpaper::reload()
     m_frameCount = 0;
     m_schedule = {};
     m_frameUrls.clear();
-    m_decoding.clear();
+    m_decodingIndex = -1;
     m_targetBottom = -1;
     m_targetTop = -1;
     setError({});
@@ -414,7 +478,6 @@ void DynamicWallpaper::advance()
     m_targetTop = selection.topIndex;
     m_targetBlend = selection.blendFactor;
 
-    ensureFrame(m_targetBottom);
-    ensureFrame(m_targetTop);
+    ensureTargetFrames();
     tryApplySnapshot();
 }

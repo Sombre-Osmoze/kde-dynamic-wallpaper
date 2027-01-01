@@ -3,7 +3,6 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QObject>
-#include <QSet>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 
@@ -84,7 +83,8 @@ signals:
 private:
     void reload();
     void advance();  // pick current/next frame + blend factor for "now"
-    void ensureFrame(int index);
+    void ensureTargetFrames();
+    void startDecode(int index);
     void tryApplySnapshot();
     void setError(const QString &error);
     QString cacheDir() const;
@@ -98,7 +98,7 @@ private:
     QJsonArray m_schedule;
     QString m_error;
     QHash<int, QUrl> m_frameUrls;  // frame index -> cached file URL
-    QSet<int> m_decoding;          // frame index -> decode in flight
+    int m_decodingIndex = -1;      // frame index currently being decoded (serialised)
     int m_targetBottom = -1;
     int m_targetTop = -1;
     qreal m_targetBlend = 0.0;
