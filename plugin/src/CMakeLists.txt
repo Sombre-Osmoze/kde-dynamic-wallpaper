@@ -9,7 +9,7 @@ find_package(ECM REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick)
-find_package(KF6 REQUIRED COMPONENTS Plasma)
+find_package(Plasma REQUIRED)   # KF6 libplasma -> Plasma::Plasma (Plasma 6 only)
 
 # macOS HEIC decode + the `apple_desktop:h24` schedule (binary plist)
 find_package(PkgConfig REQUIRED)
@@ -36,7 +36,7 @@ target_link_libraries(dynamicplugin
         Qt6::Gui
         Qt6::Qml
         Qt6::Quick
-        KF6::Plasma
+        Plasma::Plasma
         PkgConfig::LIBHEIF
         PkgConfig::LIBPLIST
 )

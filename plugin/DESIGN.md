@@ -33,7 +33,7 @@ the primary image, so frames are decoded via the libheif C/C++ API.
 
 ## Dependencies
 
-- Qt6 (Core/Gui/Qml/Quick) + KF6 Plasma — QML plugin host.
+- Qt6 (Core/Gui/Qml/Quick) + `libplasma` (KF6, `Plasma::Plasma`) — QML plugin host. Plasma 6 only.
 - `libheif` — HEIC decode (already a system dep for the converter).
 - bplist parser — `libplist` (recommended) or hand-rolled for `h24`.
 - Qt6 Positioning — solar mode only.
