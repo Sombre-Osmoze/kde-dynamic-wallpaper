@@ -1,70 +1,67 @@
 # kde-dynamic-wallpaper
 
-Convert macOS dynamic wallpapers (`.heic`) into KDE Plasma 6.5+ native day/night
-wallpapers.
+Native KDE Plasma 6 wallpaper plugin that loads macOS dynamic wallpapers
+(`.heic`) directly and cross-fades through the full day schedule.
 
-A macOS dynamic wallpaper is a multi-image HEIC whose schedule lives in XMP
-metadata as `apple_desktop:h24` — a base64-encoded binary plist with two keys:
+A macOS dynamic wallpaper is a multi-image HEIC (typically 16 frames) whose
+schedule lives in XMP metadata as `apple_desktop:h24` — a base64-encoded
+binary plist:
 
-- `ap` → `{ "d": dark frame index, "l": light frame index }`
 - `ti` → `[ { "t": day fraction 0..1, "i": frame index }, ... ]` (time schedule)
+- `si` → solar azimuth/elevation pairs (solar wallpapers)
+- `ap` → `{ "d": dark frame index, "l": light frame index }`
 
-Plasma 6.5+ ships native day/night wallpaper support (no plugin needed): a folder
-with `metadata.json` plus `contents/images/` and `contents/images_dark/`, keyed to
-the light/dark theme and cross-faded across the day. This tool extracts the macOS
-light/dark frames and emits that folder.
+Plasma's built-in day/night support only switches between *two* frames keyed to
+the theme. This plugin reads the macOS HEIC directly and cross-fades through
+all frames across the day, matching macOS's all-day dynamics.
 
-## Requirements
+## Build
 
-- `nushell`
-- `python3` (3.10+)
-- `exiftool` — reads the XMP schedule
-- `pillow-heif` + `Pillow` — extracts HEIC frames (the `libheif` CLI can only
-  decode the primary image)
-
-Void Linux:
+Dependencies (Plasma 6 / Qt6 / C++17):
 
 ```bash
-sudo xbps-install nushell exiftool python3-Pillow python3-pillow_heif
+sudo xbps-install extra-cmake-modules libheif-devel libplist-devel
 ```
-
-## Usage
 
 ```bash
-nu converter.nu "City Anime.heic"                  # -> out/City Anime/
-nu converter.nu "City Anime.heic" --out ~/.local/share/wallpapers
+cmake -S plugin/src -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build
 ```
 
-The `--name` flag overrides the wallpaper name (defaults to the input stem).
+## Install
 
-## Output
+Two parts: the KPackage (`plugin/package/`) and the QML module
+(`libdynamicplugin.so` + `qmldir`). Exact layout in [`plugin/DESIGN.md`](plugin/DESIGN.md).
+
+Then right-click the desktop → **Configure Desktop and Wallpaper…** → choose
+the **"Dynamic (HEIC)"** wallpaper type → point it at a macOS `.heic` and pick
+a schedule mode (time-of-day / solar).
+
+## Architecture
 
 ```
-<name>/
-├── metadata.json           {"KPlugin": {"Id": "<slug>", "Name": "<name>"}}
-└── contents/
-    ├── images/             <WxH>.png   (light / day frame)
-    └── images_dark/        <WxH>.png   (dark / night frame)
+plugin/
+├── package/                     KPackage (Plasma/Wallpaper)
+│   ├── metadata.json
+│   └── contents/ui/
+│       ├── main.qml             two-layer cross-fade
+│       └── config.qml           pick .heic + mode
+└── src/                         C++ QML plugin
+    ├── dynamicwallpaper.h/.cpp  DynamicWallpaper engine (QObject)
+    ├── plugin.cpp               QQmlExtensionPlugin
+    └── CMakeLists.txt
 ```
 
-## Install & apply
+Full design in [`plugin/DESIGN.md`](plugin/DESIGN.md).
 
-```bash
-mkdir -p ~/.local/share/wallpapers
-cp -r "out/City Anime" ~/.local/share/wallpapers/
-```
+## Status
 
-Then right-click the desktop → **Configure Desktop and Wallpaper…**, choose the
-**Image** wallpaper type, select the wallpaper, and set the **"Switch dynamic
-wallpapers"** mode to **"Based on the day-night cycle"**.
-
-## Roadmap
-
-- [x] Convert macOS `.heic` → Plasma 6.5 day/night folder (2 frames)
-- [ ] Native Plasma wallpaper plugin that loads the full macOS 16-frame schedule
-      (`ti` / solar `si`) for true all-day dynamics — see the C++/QML plugin plan
-- [ ] Solar (sun-position) scheduling via QtPositioning
-- [ ] Swift converter using `Foundation.PropertyListSerialization`
+- [x] Read HEIC frame count + parse the `h24` schedule (libheif + libplist)
+- [x] Frame decode (on demand, screen-aware cap; cache reuse, serialised worker, atomic writes)
+- [x] Cache pruning (LRU, 512 MB cap across wallpapers)
+- [x] `advance()` time-mode interpolation (t-sorted, midnight wrap)
+- [x] Worker-thread decode (QtConcurrent, generation-guarded)
+- [ ] Solar mode (QtPositioning)
 
 ## License
 

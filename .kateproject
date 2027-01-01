@@ -1,0 +1,20 @@
+{
+    "name": "kde-dynamic-wallpaper",
+    "files": [
+        { "git": true }
+    ],
+    "build": {
+        "directory": ".",
+        "default_target": "plugin",
+        "targets": [
+            {
+                "name": "plugin",
+                "build_cmd": "cmake -S plugin/src -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && cmake --build build"
+            },
+            {
+                "name": "converter",
+                "build_cmd": "nu converter.nu \"City Anime.heic\" --out out"
+            }
+        ]
+    }
+}
