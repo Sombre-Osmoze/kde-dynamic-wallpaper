@@ -1,0 +1,14 @@
+# macOS dynamic wallpapers (large, third-party)
+*.heic
+*.heif
+
+# Python
+__pycache__/
+*.pyc
+
+# Nushell / converter output
+out/
+
+# Editor
+.vscode/
+.idea/
