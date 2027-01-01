@@ -50,6 +50,7 @@ the primary image, so frames are decoded via the libheif C/C++ API.
 
 - [x] KPackage + QML skeleton (`main.qml` cross-fade, `config.qml`)
 - [x] C++ class API (`DynamicWallpaper`) + plugin registration + CMake
-- [ ] `reload()`: libheif decode + `h24` bplist parse
+- [x] `reload()`: read HEIC frame count + parse `h24` bplist schedule (libheif + libplist)
+- [ ] `reload()`: libheif frame decode (lazy, scaled — avoid 16×8K in memory)
 - [ ] `advance()`: time-mode schedule interpolation
 - [ ] Solar mode (QtPositioning)

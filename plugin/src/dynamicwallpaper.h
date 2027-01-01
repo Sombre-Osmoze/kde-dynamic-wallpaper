@@ -3,7 +3,6 @@
 #include <QJsonArray>
 #include <QObject>
 #include <QUrl>
-#include <QVector>
 
 /**
  * A cross-fade point between two frames.
@@ -78,5 +77,4 @@ private:
     DynamicSnapshot m_snapshot;
     int m_frameCount = 0;
     QJsonArray m_schedule;
-    QVector<QUrl> m_frames;  // extracted frame files (order = schedule index)
 };
