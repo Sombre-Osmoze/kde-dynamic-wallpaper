@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "sombre@osmoze.xyz",
+                "Name": "Sombre-Osmoze"
+            }
+        ],
+        "Id": "org.osmoze.dynamic",
+        "License": "GPL-2.0-or-later",
+        "Name": "Dynamic (HEIC)",
+        "Description": "Dynamic wallpaper that loads macOS HEIC dynamic wallpapers directly and cross-fades through the full day schedule.",
+        "Icon": "preferences-desktop-wallpaper",
+        "EnabledByDefault": true,
+        "Website": "https://github.com/Sombre-Osmoze/kde-dynamic-wallpaper"
+    }
+}
