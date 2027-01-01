@@ -1,5 +1,5 @@
 import QtQuick
-import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.plasmoid
 import org.osmoze.plasma.wallpapers.dynamic 1.0
 
 WallpaperItem {
@@ -10,7 +10,6 @@ WallpaperItem {
     DynamicWallpaper {
         id: engine
         source: root.configuration.Image
-        mode: root.configuration.Mode // "time" | "solar"
     }
 
     // Two image layers cross-fade via the engine's blend factor,
@@ -19,7 +18,7 @@ WallpaperItem {
         id: bottomLayer
         anchors.fill: parent
         source: engine.snapshot.bottom
-        fillMode: root.fillMode
+        fillMode: root.configuration.FillMode
         asynchronous: true
         cache: false
     }
@@ -27,7 +26,7 @@ WallpaperItem {
         id: topLayer
         anchors.fill: parent
         source: engine.snapshot.top
-        fillMode: root.fillMode
+        fillMode: root.configuration.FillMode
         opacity: engine.snapshot.blendFactor
         asynchronous: true
         cache: false

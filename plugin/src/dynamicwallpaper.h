@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QObject>
 #include <QUrl>
+#include <QtQml/qqmlregistration.h>
 
 /**
  * A cross-fade point between two frames.
@@ -13,6 +14,7 @@
  */
 struct DynamicSnapshot {
     Q_GADGET
+    QML_VALUE_TYPE(dynamicSnapshot)
     Q_PROPERTY(QUrl bottom MEMBER bottom CONSTANT)
     Q_PROPERTY(QUrl top MEMBER top CONSTANT)
     Q_PROPERTY(qreal blendFactor MEMBER blendFactor CONSTANT)
@@ -37,14 +39,16 @@ public:
  */
 class DynamicWallpaper : public QObject {
     Q_OBJECT
+    QML_ELEMENT
     Q_PROPERTY(QUrl source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(Mode mode READ mode WRITE setMode NOTIFY modeChanged)
     Q_PROPERTY(DynamicSnapshot snapshot READ snapshot NOTIFY snapshotChanged)
     Q_PROPERTY(int frameCount READ frameCount NOTIFY frameCountChanged)
     Q_PROPERTY(QJsonArray schedule READ schedule NOTIFY scheduleChanged)
+    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
 
 public:
-    enum Mode {
+    enum class Mode {
         Time,   // `ti` schedule, clock-based
         Solar,  // `si` schedule, sun-position-based (TODO: QtPositioning)
     };
@@ -61,6 +65,7 @@ public:
     DynamicSnapshot snapshot() const;
     int frameCount() const;
     QJsonArray schedule() const;
+    QString error() const;
 
     // Decode frame `index` on demand, cache it to disk, and return a file URL.
     Q_INVOKABLE QUrl frameUrl(int index);
@@ -71,16 +76,19 @@ signals:
     void snapshotChanged();
     void frameCountChanged();
     void scheduleChanged();
+    void errorChanged();
 
 private:
     void reload();
     void advance();  // pick current/next frame + blend factor for "now"
+    void setError(const QString &error);
     QString cacheDir() const;
 
     QUrl m_source;
-    Mode m_mode = Time;
+    Mode m_mode = Mode::Time;
     DynamicSnapshot m_snapshot;
     int m_frameCount = 0;
     QJsonArray m_schedule;
+    QString m_error;
     QHash<int, QUrl> m_frameUrls;  // frame index -> cached file URL
 };

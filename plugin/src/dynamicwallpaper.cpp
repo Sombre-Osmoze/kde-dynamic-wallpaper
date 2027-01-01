@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -14,11 +15,16 @@
 #include <QTimer>
 
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace {
 
 constexpr int kMaxFrameSize = 2560;
+
+using HeifContext = std::unique_ptr<heif_context, decltype(&heif_context_free)>;
+using HeifImageHandle = std::unique_ptr<heif_image_handle, decltype(&heif_image_handle_release)>;
+using HeifImage = std::unique_ptr<heif_image, decltype(&heif_image_release)>;
 
 // Return the raw XMP block from a HEIF image handle. HEIF stores XMP either as
 // a "XMP"-typed block or a "mime"-typed block with content "application/rdf+xml".
@@ -28,21 +34,21 @@ QByteArray readXmpBlock(heif_image_handle *handle)
     if (count <= 0) {
         return {};
     }
-    std::vector<heif_item_id> ids(static_cast<size_t>(count));
-    heif_image_handle_get_list_of_metadata_block_IDs(handle, nullptr, ids.data(), count);
+    std::vector<heif_item_id> metadataIds(static_cast<size_t>(count));
+    heif_image_handle_get_list_of_metadata_block_IDs(handle, nullptr, metadataIds.data(), count);
 
-    for (const heif_item_id id : ids) {
-        const char *type = heif_image_handle_get_metadata_type(handle, id);
-        const char *contentType = heif_image_handle_get_metadata_content_type(handle, id);
+    for (const heif_item_id metadataId : metadataIds) {
+        const char *type = heif_image_handle_get_metadata_type(handle, metadataId);
+        const char *contentType = heif_image_handle_get_metadata_content_type(handle, metadataId);
         const bool isXmp = (type && std::strcmp(type, "XMP") == 0)
             || (contentType && std::strcmp(contentType, "application/rdf+xml") == 0);
         if (!isXmp) {
             continue;
         }
-        const size_t size = heif_image_handle_get_metadata_size(handle, id);
-        QByteArray data(static_cast<qsizetype>(size), Qt::Uninitialized);
-        if (heif_image_handle_get_metadata(handle, id, data.data()).code == heif_error_Ok) {
-            return data;
+        const size_t size = heif_image_handle_get_metadata_size(handle, metadataId);
+        QByteArray metadata(static_cast<qsizetype>(size), Qt::Uninitialized);
+        if (heif_image_handle_get_metadata(handle, metadataId, metadata.data()).code == heif_error_Ok) {
+            return metadata;
         }
     }
     return {};
@@ -50,82 +56,80 @@ QByteArray readXmpBlock(heif_image_handle *handle)
 
 // Parse a binary plist (the decoded `apple_desktop:h24` payload) into a `ti`
 // schedule array: [{ "t": day fraction 0..1, "i": frame index }, ...].
-QJsonArray parseSchedule(const QByteArray &bplist)
+QJsonArray parseSchedule(const QByteArray &schedulePlist)
 {
     plist_t root = nullptr;
-    plist_from_bin(bplist.constData(), static_cast<uint32_t>(bplist.size()), &root);
+    plist_from_bin(schedulePlist.constData(), static_cast<uint32_t>(schedulePlist.size()), &root);
     if (!root) {
         return {};
     }
 
-    QJsonArray out;
-    if (plist_t ti = plist_dict_get_item(root, "ti")) {
-        const uint32_t n = plist_array_get_size(ti);
-        for (uint32_t i = 0; i < n; ++i) {
-            const plist_t entry = plist_array_get_item(ti, i);
-            const plist_t tNode = plist_dict_get_item(entry, "t");
-            const plist_t iNode = plist_dict_get_item(entry, "i");
-            double t = 0.0;
-            uint64_t index = 0;
-            plist_get_real_val(tNode, &t);
-            plist_get_uint_val(iNode, &index);
+    QJsonArray schedule;
+    if (plist_t timeEntries = plist_dict_get_item(root, "ti")) {
+        const uint32_t count = plist_array_get_size(timeEntries);
+        for (uint32_t position = 0; position < count; ++position) {
+            const plist_t entry = plist_array_get_item(timeEntries, position);
+            const plist_t timeNode = plist_dict_get_item(entry, "t");
+            const plist_t indexNode = plist_dict_get_item(entry, "i");
+            double time = 0.0;
+            uint64_t frameIndex = 0;
+            plist_get_real_val(timeNode, &time);
+            plist_get_uint_val(indexNode, &frameIndex);
 
-            QJsonObject o;
-            o.insert(QStringLiteral("t"), t);
-            o.insert(QStringLiteral("i"), static_cast<qint64>(index));
-            out.append(o);
+            QJsonObject slot;
+            slot.insert(QStringLiteral("t"), time);
+            slot.insert(QStringLiteral("i"), static_cast<qint64>(frameIndex));
+            schedule.append(slot);
         }
     }
     plist_free(root);
-    return out;
+    return schedule;
 }
 
 // Decode one frame (top-level image at `index`) to RGB and scale it down to
 // `maxSize` so we never keep full 8K frames in memory.
 QImage decodeFrame(const QByteArray &path, int index, int maxSize)
 {
-    heif_context *ctx = heif_context_alloc();
-    if (heif_context_read_from_file(ctx, path.constData(), nullptr).code != heif_error_Ok) {
-        heif_context_free(ctx);
+    HeifContext context(heif_context_alloc(), heif_context_free);
+    if (heif_context_read_from_file(context.get(), path.constData(), nullptr).code
+        != heif_error_Ok) {
         return {};
     }
 
-    const int count = heif_context_get_number_of_top_level_images(ctx);
-    if (index < 0 || index >= count) {
-        heif_context_free(ctx);
+    const int frameCount = heif_context_get_number_of_top_level_images(context.get());
+    if (index < 0 || index >= frameCount) {
         return {};
     }
-    std::vector<heif_item_id> ids(static_cast<size_t>(count));
-    heif_context_get_list_of_top_level_image_IDs(ctx, ids.data(), count);
+    std::vector<heif_item_id> imageIds(static_cast<size_t>(frameCount));
+    heif_context_get_list_of_top_level_image_IDs(context.get(), imageIds.data(), frameCount);
 
-    heif_image_handle *handle = nullptr;
-    heif_context_get_image_handle(ctx, ids[static_cast<size_t>(index)], &handle);
+    heif_image_handle *rawHandle = nullptr;
+    heif_context_get_image_handle(context.get(), imageIds[static_cast<size_t>(index)], &rawHandle);
+    HeifImageHandle handle(rawHandle, heif_image_handle_release);
     if (!handle) {
-        heif_context_free(ctx);
         return {};
     }
 
     QImage result;
-    heif_image *img = nullptr;
-    if (heif_decode_image(handle, &img, heif_colorspace_RGB,
+    heif_image *rawImage = nullptr;
+    if (heif_decode_image(handle.get(), &rawImage, heif_colorspace_RGB,
                           heif_chroma_interleaved_RGB, nullptr).code == heif_error_Ok
-        && img) {
-        const int w = heif_image_get_width(img, heif_channel_interleaved);
-        const int h = heif_image_get_height(img, heif_channel_interleaved);
+        && rawImage) {
+        HeifImage image(rawImage, heif_image_release);
+        const int width = heif_image_get_width(image.get(), heif_channel_interleaved);
+        const int height = heif_image_get_height(image.get(), heif_channel_interleaved);
         size_t stride = 0;
         const uint8_t *plane =
-            heif_image_get_plane_readonly2(img, heif_channel_interleaved, &stride);
-        if (plane && w > 0 && h > 0) {
-            result = QImage(w, h, QImage::Format_RGB888);
-            const size_t rowBytes = static_cast<size_t>(w) * 3;
-            for (int y = 0; y < h; ++y) {
-                std::memcpy(result.scanLine(y), plane + static_cast<size_t>(y) * stride, rowBytes);
+            heif_image_get_plane_readonly2(image.get(), heif_channel_interleaved, &stride);
+        if (plane && width > 0 && height > 0) {
+            result = QImage(width, height, QImage::Format_RGB888);
+            const size_t rowBytes = static_cast<size_t>(width) * 3;
+            for (int row = 0; row < height; ++row) {
+                std::memcpy(result.scanLine(row), plane + static_cast<size_t>(row) * stride,
+                            rowBytes);
             }
         }
-        heif_image_release(img);
     }
-    heif_image_handle_release(handle);
-    heif_context_free(ctx);
 
     if (!result.isNull() && maxSize > 0
         && (result.width() > maxSize || result.height() > maxSize)) {
@@ -151,6 +155,16 @@ DynamicWallpaper::Mode DynamicWallpaper::mode() const { return m_mode; }
 DynamicSnapshot DynamicWallpaper::snapshot() const { return m_snapshot; }
 int DynamicWallpaper::frameCount() const { return m_frameCount; }
 QJsonArray DynamicWallpaper::schedule() const { return m_schedule; }
+QString DynamicWallpaper::error() const { return m_error; }
+
+void DynamicWallpaper::setError(const QString &error)
+{
+    if (m_error == error) {
+        return;
+    }
+    m_error = error;
+    emit errorChanged();
+}
 
 QString DynamicWallpaper::cacheDir() const
 {
@@ -168,20 +182,21 @@ QUrl DynamicWallpaper::frameUrl(int index)
     }
 
     const QByteArray path = QFile::encodeName(m_source.toLocalFile());
-    const QImage img = decodeFrame(path, index, kMaxFrameSize);
-    if (img.isNull()) {
+    const QImage image = decodeFrame(path, index, kMaxFrameSize);
+    if (image.isNull()) {
         return {};
     }
 
-    const QString dir = cacheDir();
-    QDir().mkpath(dir);
-    const QString key = QString::number(qHash(m_source.toLocalFile()), 16);
-    const QString file = QStringLiteral("%1/%2-%3.png").arg(dir, key, QString::number(index));
-    if (!img.save(file, "PNG")) {
+    const QString directory = cacheDir();
+    QDir().mkpath(directory);
+    const QString sourceHash = QString::number(qHash(m_source.toLocalFile()), 16);
+    const QString filePath =
+        QStringLiteral("%1/%2-%3.png").arg(directory, sourceHash, QString::number(index));
+    if (!image.save(filePath, "PNG")) {
         return {};
     }
 
-    const QUrl url = QUrl::fromLocalFile(file);
+    const QUrl url = QUrl::fromLocalFile(filePath);
     m_frameUrls.insert(index, url);
     return url;
 }
@@ -209,34 +224,44 @@ void DynamicWallpaper::setMode(Mode mode)
 void DynamicWallpaper::reload()
 {
     m_frameCount = 0;
-    m_schedule = QJsonArray();
+    m_schedule = {};
     m_frameUrls.clear();
+    setError({});
 
-    const QByteArray path = QFile::encodeName(m_source.toLocalFile());
-    heif_context *ctx = heif_context_alloc();
-    if (heif_context_read_from_file(ctx, path.constData(), nullptr).code != heif_error_Ok) {
-        heif_context_free(ctx);
+    if (m_source.isEmpty() || !m_source.isLocalFile()
+        || !QFileInfo::exists(m_source.toLocalFile())) {
+        setError(QStringLiteral("Wallpaper not found: %1").arg(m_source.toString()));
         emit frameCountChanged();
         emit scheduleChanged();
         return;
     }
 
-    m_frameCount = heif_context_get_number_of_top_level_images(ctx);
+    const QByteArray path = QFile::encodeName(m_source.toLocalFile());
+    HeifContext context(heif_context_alloc(), heif_context_free);
+    if (heif_context_read_from_file(context.get(), path.constData(), nullptr).code
+        != heif_error_Ok) {
+        setError(QStringLiteral("Cannot read wallpaper: %1").arg(m_source.toString()));
+        emit frameCountChanged();
+        emit scheduleChanged();
+        return;
+    }
+
+    m_frameCount = heif_context_get_number_of_top_level_images(context.get());
 
     // Decode the schedule from the XMP `apple_desktop:h24` binary plist.
-    heif_image_handle *handle = nullptr;
-    heif_context_get_primary_image_handle(ctx, &handle);
-    const QByteArray xmp = handle ? readXmpBlock(handle) : QByteArray();
-    if (!xmp.isEmpty()) {
-        static const QRegularExpression h24(QStringLiteral("apple_desktop:h24=\"([^\"]+)\""));
-        const auto match = h24.match(QString::fromUtf8(xmp));
+    heif_image_handle *rawHandle = nullptr;
+    heif_context_get_primary_image_handle(context.get(), &rawHandle);
+    HeifImageHandle handle(rawHandle, heif_image_handle_release);
+    const QByteArray xmpBlock = handle ? readXmpBlock(handle.get()) : QByteArray();
+    if (!xmpBlock.isEmpty()) {
+        static const QRegularExpression schedulePattern(
+            QStringLiteral("apple_desktop:h24=\"([^\"]+)\""));
+        const auto match = schedulePattern.match(QString::fromUtf8(xmpBlock));
         if (match.hasMatch()) {
-            const QByteArray bplist = QByteArray::fromBase64(match.captured(1).toLatin1());
-            m_schedule = parseSchedule(bplist);
+            const QByteArray schedulePlist = QByteArray::fromBase64(match.captured(1).toLatin1());
+            m_schedule = parseSchedule(schedulePlist);
         }
     }
-    heif_image_handle_release(handle);
-    heif_context_free(ctx);
 
     emit frameCountChanged();
     emit scheduleChanged();
@@ -247,10 +272,13 @@ void DynamicWallpaper::advance()
 {
     // TODO: map "now" to the two surrounding `ti` entries and a blend factor.
     //
-    // Time mode:  day fraction = (seconds since local midnight) / 86400,
-    //             walk m_schedule to find surrounding (t, i), set snapshot.
+    // `ti` is NOT sorted by `t` (e.g. [0.1875, 0.0, 0.2292, ...]) — sort/scan by
+    // time and handle the midnight wraparound, or the blend factor is wrong.
+    // Time mode: day fraction = (seconds since local midnight) / 86400, find
+    //            surrounding (t, i), set snapshot.
     // Solar mode: QtPositioning sun azimuth/elevation -> nearest `si` entries.
     //
-    // Frame decode is on-demand here (libheif) to avoid holding 16×8K frames
-    // in memory; expose via a QQuickImageProvider or cached temp files.
+    // Frame decode is slow (~4s per 8K frame), so never call frameUrl() on the
+    // GUI thread here: move it to a worker (QtConcurrent) / QQuickImageProvider
+    // with decode-ahead before wiring advance() to the snapshot.
 }

@@ -10,6 +10,7 @@ set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick)
 qt_standard_project_setup()
+include(KDEInstallDirs)
 # Note: no libplasma link needed — the engine is a plain QObject, and the
 # WallpaperItem QML base type is provided by libplasma's runtime QML plugin.
 # Re-add `find_package(Plasma)` + `Plasma::Plasma` if Plasma::* C++ types are
@@ -23,12 +24,13 @@ pkg_check_modules(LIBPLIST REQUIRED IMPORTED_TARGET libplist-2.0)
 # TODO: solar mode -> QtPositioning
 # find_package(Qt6 REQUIRED COMPONENTS Positioning)
 
+# Types are registered through QML_ELEMENT / QML_VALUE_TYPE; qt_add_qml_module
+# generates the qmldir, qmltypes and the plugin target.
 qt_add_qml_module(dynamicplugin
     URI org.osmoze.plasma.wallpapers.dynamic
     VERSION 1.0
     SOURCES
         dynamicwallpaper.cpp
-        plugin.cpp
         dynamicwallpaper.h
 )
 
@@ -42,4 +44,14 @@ target_link_libraries(dynamicplugin
         PkgConfig::LIBPLIST
 )
 
-install(TARGETS dynamicplugin DESTINATION ${KDE_INSTALL_QMLDIR}/org/osmoze/plasma/wallpapers/dynamic)
+set(QML_MODULE_DIR ${KDE_INSTALL_QMLDIR}/org/osmoze/plasma/wallpapers/dynamic)
+
+install(TARGETS dynamicplugin dynamicpluginplugin
+    DESTINATION ${QML_MODULE_DIR}
+)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/qmldir
+    ${CMAKE_CURRENT_BINARY_DIR}/dynamicplugin.qmltypes
+    DESTINATION ${QML_MODULE_DIR}
+    BUILD_DEPENDS dynamicplugin_qmltyperegistration
+)

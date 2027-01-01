@@ -33,24 +33,26 @@ the primary image, so frames are decoded via the libheif C/C++ API.
 
 ## Dependencies
 
-- Qt6 (Core/Gui/Qml/Quick) + `libplasma` (KF6, `Plasma::Plasma`) — QML plugin host. Plasma 6 only.
-- `libheif` — HEIC decode (already a system dep for the converter).
-- bplist parser — `libplist` (recommended) or hand-rolled for `h24`.
-- Qt6 Positioning — solar mode only.
+- Qt6 (Core/Gui/Qml/Quick) — QML plugin host. Plasma 6 only; no libplasma link
+  (the `WallpaperItem` base comes from libplasma's runtime QML plugin).
+- `libheif` — HEIC decode.
+- `libplist` — parse the `h24` binary plist.
+- Qt6 Positioning — solar mode only (not yet implemented).
 
 ## Install layout (mirrors `org.kde.image`)
 
 ```
 ~/.local/share/plasma/wallpapers/org.osmoze.dynamic/   # KPackage
 ~/.local/share/plasma/wallpapers/org.osmoze.dynamic/contents/ui/   # main.qml, config.qml
-.../qml/org/osmoze/plasma/wallpapers/dynamic/          # libdynamicplugin.so + qmldir
+${KDE_INSTALL_QMLDIR}/org/osmoze/plasma/wallpapers/dynamic/  # libdynamicplugin.so, libdynamicpluginplugin.so, qmldir, qmltypes
 ```
 
 ## Status
 
-- [x] KPackage + QML skeleton (`main.qml` cross-fade, `config.qml`)
-- [x] C++ class API (`DynamicWallpaper`) + plugin registration + CMake
+- [x] KPackage + QML skeleton (`main.qml` cross-fade, `config.qml` + `config/main.xml`)
+- [x] C++ class API (`DynamicWallpaper`) + `QML_ELEMENT` registration + CMake install
 - [x] `reload()`: read HEIC frame count + parse `h24` bplist schedule (libheif + libplist)
-- [ ] `reload()`: libheif frame decode (lazy, scaled — avoid 16×8K in memory)
-- [ ] `advance()`: time-mode schedule interpolation
+- [x] frame decode on demand (`decodeFrame`/`frameUrl`, scaled to 2560px, file cache)
+- [ ] `advance()`: time-mode schedule interpolation (sort `ti` by `t`, midnight wrap)
+- [ ] worker-thread decode (`QtConcurrent`) before wiring `advance()` — decode is ~4s/frame
 - [ ] Solar mode (QtPositioning)

@@ -6,7 +6,7 @@ Kirigami.FormLayout {
     id: root
 
     property alias cfg_Image: imageUrl.text
-    property alias cfg_Mode: modeCombo.currentIndex
+    property alias cfg_FillMode: fillModeCombo.currentIndex
 
     TextField {
         id: imageUrl
@@ -15,8 +15,8 @@ Kirigami.FormLayout {
     }
 
     ComboBox {
-        id: modeCombo
-        Kirigami.FormData.label: i18n("Schedule mode:")
-        model: [i18n("Time of day"), i18n("Solar (sun position)")]
+        id: fillModeCombo
+        Kirigami.FormData.label: i18n("Fill mode:")
+        model: [i18n("Stretch"), i18n("Preserve aspect fit"), i18n("Preserve aspect crop"), i18n("Tile")]
     }
 }
