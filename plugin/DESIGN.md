@@ -53,6 +53,6 @@ ${KDE_INSTALL_QMLDIR}/org/osmoze/plasma/wallpapers/dynamic/  # libdynamicplugin.
 - [x] C++ class API (`DynamicWallpaper`) + `QML_ELEMENT` registration + CMake install
 - [x] `reload()`: read HEIC frame count + parse `h24` bplist schedule (libheif + libplist)
 - [x] frame decode on demand (`decodeFrame`/`frameUrl`, scaled to 2560px, file cache)
-- [ ] `advance()`: time-mode schedule interpolation (sort `ti` by `t`, midnight wrap)
-- [ ] worker-thread decode (`QtConcurrent`) before wiring `advance()` — decode is ~4s/frame
+- [x] `advance()`: time-mode schedule interpolation (t-sorted, midnight wrap)
+- [x] worker-thread decode (`QtConcurrent`, generation-guarded)
 - [ ] Solar mode (QtPositioning)

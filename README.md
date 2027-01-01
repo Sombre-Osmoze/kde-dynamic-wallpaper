@@ -58,8 +58,8 @@ Full design in [`plugin/DESIGN.md`](plugin/DESIGN.md).
 
 - [x] Read HEIC frame count + parse the `h24` schedule (libheif + libplist)
 - [x] Frame decode (on demand, scaled to 2560px, cached PNG)
-- [ ] `advance()` time-mode interpolation
-- [ ] Worker-thread decode (decode is ~4s/frame — off the GUI thread)
+- [x] `advance()` time-mode interpolation (t-sorted, midnight wrap)
+- [x] Worker-thread decode (QtConcurrent, generation-guarded)
 - [ ] Solar mode (QtPositioning)
 
 ## License

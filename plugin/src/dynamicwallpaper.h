@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QObject>
+#include <QSet>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 
@@ -68,6 +69,8 @@ public:
     QString error() const;
 
     // Decode frame `index` on demand, cache it to disk, and return a file URL.
+    // NOTE: this decodes synchronously on the caller's thread (~4s/frame) —
+    // used for direct requests; the schedule path decodes on a worker.
     Q_INVOKABLE QUrl frameUrl(int index);
 
 signals:
@@ -81,6 +84,8 @@ signals:
 private:
     void reload();
     void advance();  // pick current/next frame + blend factor for "now"
+    void ensureFrame(int index);
+    void tryApplySnapshot();
     void setError(const QString &error);
     QString cacheDir() const;
 
@@ -91,4 +96,9 @@ private:
     QJsonArray m_schedule;
     QString m_error;
     QHash<int, QUrl> m_frameUrls;  // frame index -> cached file URL
+    QSet<int> m_decoding;          // frame index -> decode in flight
+    int m_targetBottom = -1;
+    int m_targetTop = -1;
+    qreal m_targetBlend = 0.0;
+    quint64 m_generation = 0;      // bumped on reload to drop stale decodes
 };

@@ -8,7 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(ECM REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Concurrent)
 qt_standard_project_setup()
 include(KDEInstallDirs)
 # Note: no libplasma link needed — the engine is a plain QObject, and the
@@ -40,6 +40,7 @@ target_link_libraries(dynamicplugin
         Qt6::Gui
         Qt6::Qml
         Qt6::Quick
+        Qt6::Concurrent
         PkgConfig::LIBHEIF
         PkgConfig::LIBPLIST
 )

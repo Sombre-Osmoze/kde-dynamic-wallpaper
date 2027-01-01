@@ -1,4 +1,5 @@
 #include "dynamicwallpaper.h"
+#include "schedule.h"
 
 #include <libheif/heif.h>
 #include <plist/plist.h>
@@ -7,12 +8,15 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTime>
 #include <QTimer>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <cstring>
 #include <memory>
@@ -87,7 +91,8 @@ QJsonArray parseSchedule(const QByteArray &schedulePlist)
 }
 
 // Decode one frame (top-level image at `index`) to RGB and scale it down to
-// `maxSize` so we never keep full 8K frames in memory.
+// `maxSize` so we never keep full 8K frames in memory. Safe to call off the
+// GUI thread (each call has its own libheif context).
 QImage decodeFrame(const QByteArray &path, int index, int maxSize)
 {
     HeifContext context(heif_context_alloc(), heif_context_free);
@@ -201,6 +206,61 @@ QUrl DynamicWallpaper::frameUrl(int index)
     return url;
 }
 
+void DynamicWallpaper::ensureFrame(int index)
+{
+    if (index < 0 || m_frameUrls.contains(index) || m_decoding.contains(index)) {
+        return;
+    }
+    m_decoding.insert(index);
+
+    const QByteArray path = QFile::encodeName(m_source.toLocalFile());
+    const QString directory = cacheDir();
+    const QString sourceHash = QString::number(qHash(m_source.toLocalFile()), 16);
+    const QString filePath =
+        QStringLiteral("%1/%2-%3.png").arg(directory, sourceHash, QString::number(index));
+    const quint64 generation = m_generation;
+
+    auto *watcher = new QFutureWatcher<QUrl>(this);
+    connect(watcher, &QFutureWatcher<QUrl>::finished, this,
+            [this, watcher, index, generation]() {
+                m_decoding.remove(index);
+                const QUrl url = watcher->result();
+                watcher->deleteLater();
+                if (generation != m_generation) {
+                    return;
+                }
+                if (!url.isEmpty()) {
+                    m_frameUrls.insert(index, url);
+                }
+                tryApplySnapshot();
+            });
+
+    // Decode off the GUI thread: a single 8K frame takes seconds on ARM.
+    watcher->setFuture(QtConcurrent::run([path, index, directory, filePath]() -> QUrl {
+        QDir().mkpath(directory);
+        const QImage image = decodeFrame(path, index, kMaxFrameSize);
+        if (image.isNull() || !image.save(filePath, "PNG")) {
+            return {};
+        }
+        return QUrl::fromLocalFile(filePath);
+    }));
+}
+
+void DynamicWallpaper::tryApplySnapshot()
+{
+    if (m_targetBottom < 0 || m_targetTop < 0) {
+        return;
+    }
+    if (!m_frameUrls.contains(m_targetBottom) || !m_frameUrls.contains(m_targetTop)) {
+        return;
+    }
+
+    m_snapshot.bottom = m_frameUrls.value(m_targetBottom);
+    m_snapshot.top = m_frameUrls.value(m_targetTop);
+    m_snapshot.blendFactor = m_targetBlend;
+    emit snapshotChanged();
+}
+
 void DynamicWallpaper::setSource(const QUrl &source)
 {
     if (m_source == source) {
@@ -223,9 +283,13 @@ void DynamicWallpaper::setMode(Mode mode)
 
 void DynamicWallpaper::reload()
 {
+    ++m_generation;
     m_frameCount = 0;
     m_schedule = {};
     m_frameUrls.clear();
+    m_decoding.clear();
+    m_targetBottom = -1;
+    m_targetTop = -1;
     setError({});
 
     if (m_source.isEmpty() || !m_source.isLocalFile()
@@ -270,15 +334,19 @@ void DynamicWallpaper::reload()
 
 void DynamicWallpaper::advance()
 {
-    // TODO: map "now" to the two surrounding `ti` entries and a blend factor.
-    //
-    // `ti` is NOT sorted by `t` (e.g. [0.1875, 0.0, 0.2292, ...]) — sort/scan by
-    // time and handle the midnight wraparound, or the blend factor is wrong.
-    // Time mode: day fraction = (seconds since local midnight) / 86400, find
-    //            surrounding (t, i), set snapshot.
-    // Solar mode: QtPositioning sun azimuth/elevation -> nearest `si` entries.
-    //
-    // Frame decode is slow (~4s per 8K frame), so never call frameUrl() on the
-    // GUI thread here: move it to a worker (QtConcurrent) / QQuickImageProvider
-    // with decode-ahead before wiring advance() to the snapshot.
+    if (m_schedule.isEmpty()) {
+        return;
+    }
+
+    const double dayFraction = QTime::currentTime().msecsSinceStartOfDay() / 1000.0 / 86400.0;
+    const Schedule::Selection selection =
+        Schedule::select(Schedule::sortedSlots(m_schedule), dayFraction);
+
+    m_targetBottom = selection.bottomIndex;
+    m_targetTop = selection.topIndex;
+    m_targetBlend = selection.blendFactor;
+
+    ensureFrame(m_targetBottom);
+    ensureFrame(m_targetTop);
+    tryApplySnapshot();
 }
