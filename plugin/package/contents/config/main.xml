@@ -14,5 +14,9 @@
       <label>Sizing, cropping and positioning of the wallpaper image</label>
       <default>2</default>
     </entry>
+    <entry name="Crossfade" type="Bool">
+      <label>Smoothly cross-fade between adjacent frames</label>
+      <default>true</default>
+    </entry>
   </group>
 </kcfg>

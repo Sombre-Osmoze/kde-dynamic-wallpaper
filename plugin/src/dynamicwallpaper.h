@@ -44,6 +44,7 @@ class DynamicWallpaper : public QObject {
     QML_ELEMENT
     Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(Mode mode READ mode WRITE setMode NOTIFY modeChanged)
+    Q_PROPERTY(bool crossfade READ crossfade WRITE setCrossfade NOTIFY crossfadeChanged)
     Q_PROPERTY(DynamicSnapshot snapshot READ snapshot NOTIFY snapshotChanged)
     Q_PROPERTY(int frameCount READ frameCount NOTIFY frameCountChanged)
     Q_PROPERTY(QJsonArray schedule READ schedule NOTIFY scheduleChanged)
@@ -64,6 +65,9 @@ public:
     Mode mode() const;
     void setMode(Mode mode);
 
+    bool crossfade() const;
+    void setCrossfade(bool crossfade);
+
     DynamicSnapshot snapshot() const;
     int frameCount() const;
     QJsonArray schedule() const;
@@ -77,6 +81,7 @@ public:
 signals:
     void sourceChanged();
     void modeChanged();
+    void crossfadeChanged();
     void snapshotChanged();
     void frameCountChanged();
     void scheduleChanged();
@@ -96,6 +101,7 @@ private:
 
     QString m_source;
     Mode m_mode = Mode::Time;
+    bool m_crossfade = true;
     DynamicSnapshot m_snapshot;
     int m_frameCount = 0;
     QJsonArray m_schedule;

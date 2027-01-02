@@ -309,6 +309,7 @@ DynamicWallpaper::DynamicWallpaper(QObject *parent)
 
 QString DynamicWallpaper::source() const { return m_source; }
 DynamicWallpaper::Mode DynamicWallpaper::mode() const { return m_mode; }
+bool DynamicWallpaper::crossfade() const { return m_crossfade; }
 DynamicSnapshot DynamicWallpaper::snapshot() const { return m_snapshot; }
 int DynamicWallpaper::frameCount() const { return m_frameCount; }
 QJsonArray DynamicWallpaper::schedule() const { return m_schedule; }
@@ -521,6 +522,16 @@ void DynamicWallpaper::setMode(Mode mode)
     advance();
 }
 
+void DynamicWallpaper::setCrossfade(bool crossfade)
+{
+    if (m_crossfade == crossfade) {
+        return;
+    }
+    m_crossfade = crossfade;
+    emit crossfadeChanged();
+    advance();
+}
+
 void DynamicWallpaper::reload()
 {
     ++m_generation;
@@ -590,9 +601,19 @@ void DynamicWallpaper::advance()
     const Schedule::Selection selection =
         Schedule::select(Schedule::sortedSlots(m_schedule), dayFraction);
 
-    m_targetBottom = selection.bottomIndex;
-    m_targetTop = selection.topIndex;
-    m_targetBlend = selection.blendFactor;
+    if (m_crossfade) {
+        m_targetBottom = selection.bottomIndex;
+        m_targetTop = selection.topIndex;
+        m_targetBlend = selection.blendFactor;
+    } else {
+        // Snap to the nearest frame — no blending, so misaligned wallpapers
+        // don't show a double-exposure.
+        const int nearest =
+            selection.blendFactor < 0.5 ? selection.bottomIndex : selection.topIndex;
+        m_targetBottom = nearest;
+        m_targetTop = nearest;
+        m_targetBlend = 0.0;
+    }
 
     ensureTargetFrames();
     tryApplySnapshot();

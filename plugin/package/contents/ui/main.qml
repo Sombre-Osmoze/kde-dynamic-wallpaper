@@ -10,6 +10,7 @@ WallpaperItem {
     DynamicWallpaper {
         id: engine
         source: root.configuration.Image
+        crossfade: root.configuration.Crossfade
     }
 
     // Two image layers cross-fade via the engine's blend factor,
