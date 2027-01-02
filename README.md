@@ -58,6 +58,7 @@ Full design in [`plugin/DESIGN.md`](plugin/DESIGN.md).
 
 - [x] Read HEIC frame count + parse the `h24` schedule (libheif + libplist)
 - [x] Frame decode (on demand, screen-aware cap; cache reuse, serialised worker, atomic writes)
+- [x] Colour profile handling (HEIC ICC/nclx → QColorSpace → sRGB, e.g. Display P3)
 - [x] Cache pruning (LRU, 512 MB cap across wallpapers)
 - [x] `advance()` time-mode interpolation (t-sorted, midnight wrap)
 - [x] Worker-thread decode (QtConcurrent, generation-guarded)

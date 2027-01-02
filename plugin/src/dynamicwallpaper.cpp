@@ -5,7 +5,9 @@
 #include <plist/plist.h>
 
 #include <QByteArray>
+#include <QColorSpace>
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -33,19 +35,23 @@ constexpr int kFallbackFrameSize = 2560;
 // Hard safety cap for the decoded-frame cache (all wallpapers combined).
 constexpr qint64 kMaxCacheBytes = 512LL * 1024 * 1024;
 
-// Largest physical screen dimension across all screens (device pixels) so
-// frames are not upscaled on 4K/HiDPI displays.
-int screenAwareMaxFrameSize()
+// Largest physical screen size across all screens (device pixels). Frames are
+// scaled to cover this so PreserveAspectCrop never has to upscale them.
+QSize screenAwareFrameSize()
 {
-    int maxSize = 0;
+    QSize size;
     if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
         const QList<QScreen *> screens = app->screens();
         for (QScreen *screen : screens) {
             const QSize physical = screen->size() * screen->devicePixelRatio();
-            maxSize = std::max(maxSize, std::max(physical.width(), physical.height()));
+            size.setWidth(std::max(size.width(), physical.width()));
+            size.setHeight(std::max(size.height(), physical.height()));
         }
     }
-    return maxSize > 0 ? maxSize : kFallbackFrameSize;
+    if (size.isEmpty()) {
+        size = QSize(kFallbackFrameSize, kFallbackFrameSize);
+    }
+    return size;
 }
 
 using HeifContext = std::unique_ptr<heif_context, decltype(&heif_context_free)>;
@@ -112,10 +118,84 @@ QJsonArray parseSchedule(const QByteArray &schedulePlist)
     return schedule;
 }
 
-// Decode one frame (top-level image at `index`) to RGB and scale it down to
-// `maxSize` so we never keep full 8K frames in memory. Safe to call off the
-// GUI thread (each call has its own libheif context).
-QImage decodeFrame(const QByteArray &path, int index, int maxSize)
+// Read the HEIC colour profile (embedded ICC preferred, else nclx) and map it
+// to a QColorSpace. Returns an invalid QColorSpace when the file carries none.
+QColorSpace heifColorSpace(const heif_image *image, const heif_image_handle *handle)
+{
+    size_t iccSize = heif_image_get_raw_color_profile_size(image);
+    if (iccSize == 0 && handle) {
+        iccSize = heif_image_handle_get_raw_color_profile_size(handle);
+    }
+    if (iccSize > 0) {
+        QByteArray icc(static_cast<qsizetype>(iccSize), Qt::Uninitialized);
+        heif_error error = heif_image_get_raw_color_profile(image, icc.data());
+        if (error.code != heif_error_Ok && handle) {
+            error = heif_image_handle_get_raw_color_profile(handle, icc.data());
+        }
+        if (error.code == heif_error_Ok) {
+            const QColorSpace space = QColorSpace::fromIccProfile(icc);
+            if (space.isValid()) {
+                return space;
+            }
+        }
+    }
+
+    heif_color_profile_nclx *nclx = nullptr;
+    if (heif_image_get_nclx_color_profile(image, &nclx).code != heif_error_Ok) {
+        nclx = nullptr;
+    }
+    if (!nclx && handle
+        && heif_image_handle_get_nclx_color_profile(handle, &nclx).code != heif_error_Ok) {
+        nclx = nullptr;
+    }
+    if (!nclx) {
+        return {};
+    }
+
+    using Primaries = QColorSpace::Primaries;
+    using Transfer = QColorSpace::TransferFunction;
+    Primaries primaries = Primaries::SRgb;  // unspecified / BT.709 / BT.601
+    switch (nclx->color_primaries) {
+    case heif_color_primaries_ITU_R_BT_2020_2_and_2100_0:
+        primaries = Primaries::Bt2020;
+        break;
+    case heif_color_primaries_SMPTE_RP_431_2:  // DCI-P3 (DCI white)
+    case heif_color_primaries_SMPTE_EG_432_1:  // Display P3 (D65)
+        primaries = Primaries::DciP3D65;
+        break;
+    default:
+        break;
+    }
+
+    Transfer transfer = Transfer::SRgb;  // unspecified / BT.709 / BT.601
+    switch (nclx->transfer_characteristics) {
+    case heif_transfer_characteristic_linear:
+        transfer = Transfer::Linear;
+        break;
+    case heif_transfer_characteristic_ITU_R_BT_2020_2_10bit:
+    case heif_transfer_characteristic_ITU_R_BT_2020_2_12bit:
+        transfer = Transfer::Bt2020;
+        break;
+    case heif_transfer_characteristic_ITU_R_BT_2100_0_PQ:
+        transfer = Transfer::St2084;
+        break;
+    case heif_transfer_characteristic_ITU_R_BT_2100_0_HLG:
+        transfer = Transfer::Hlg;
+        break;
+    default:
+        break;
+    }
+
+    const QColorSpace space(primaries, transfer);
+    heif_nclx_color_profile_free(nclx);
+    return space;
+}
+
+// Decode one frame (top-level image at `index`) to RGB and scale it to cover
+// `targetSize` (KeepAspectRatioByExpanding) so we never keep full 8K frames in
+// memory and the wallpaper is never upscaled. Safe to call off the GUI thread
+// (each call has its own libheif context).
+QImage decodeFrame(const QByteArray &path, int index, const QSize &targetSize)
 {
     HeifContext context(heif_context_alloc(), heif_context_free);
     if (heif_context_read_from_file(context.get(), path.constData(), nullptr).code
@@ -156,11 +236,23 @@ QImage decodeFrame(const QByteArray &path, int index, int maxSize)
                             rowBytes);
             }
         }
+        if (!result.isNull()) {
+            const QColorSpace sourceSpace = heifColorSpace(image.get(), handle.get());
+            if (sourceSpace.isValid()) {
+                const QColorSpace srgb(QColorSpace::SRgb);
+                if (sourceSpace != srgb) {
+                    result.setColorSpace(sourceSpace);
+                    result.convertToColorSpace(srgb);
+                } else {
+                    result.setColorSpace(srgb);
+                }
+            }
+        }
     }
 
-    if (!result.isNull() && maxSize > 0
-        && (result.width() > maxSize || result.height() > maxSize)) {
-        result = result.scaled(maxSize, maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    if (!result.isNull() && !targetSize.isEmpty()
+        && (result.width() > targetSize.width() || result.height() > targetSize.height())) {
+        result = result.scaled(targetSize, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
     }
     return result;
 }
@@ -215,7 +307,7 @@ DynamicWallpaper::DynamicWallpaper(QObject *parent)
     timer->start(60'000);
 }
 
-QUrl DynamicWallpaper::source() const { return m_source; }
+QString DynamicWallpaper::source() const { return m_source; }
 DynamicWallpaper::Mode DynamicWallpaper::mode() const { return m_mode; }
 DynamicSnapshot DynamicWallpaper::snapshot() const { return m_snapshot; }
 int DynamicWallpaper::frameCount() const { return m_frameCount; }
@@ -228,6 +320,9 @@ void DynamicWallpaper::setError(const QString &error)
         return;
     }
     m_error = error;
+    if (!m_error.isEmpty()) {
+        qWarning() << "kde-dynamic-wallpaper:" << m_error;
+    }
     emit errorChanged();
 }
 
@@ -237,11 +332,25 @@ QString DynamicWallpaper::cacheDir() const
         + QStringLiteral("/kde-dynamic-wallpaper");
 }
 
-QString DynamicWallpaper::frameCachePath(int index, int maxSize) const
+// Accepts a plain local path (spaces and special characters preserved as-is),
+// a file:// URL (percent-decoded), or a ~/… path.
+QString DynamicWallpaper::localFilePath() const
 {
-    const QString sourceHash = QString::number(qHash(m_source.toLocalFile()), 16);
-    return QStringLiteral("%1/%2-%3-%4.png")
-        .arg(cacheDir(), sourceHash, QString::number(index), QString::number(maxSize));
+    if (m_source.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
+        return QUrl(m_source).toLocalFile();
+    }
+    if (m_source.startsWith(QStringLiteral("~/"))) {
+        return QDir::homePath() + m_source.mid(1);
+    }
+    return m_source;
+}
+
+QString DynamicWallpaper::frameCachePath(int index, const QSize &size) const
+{
+    const QString sourceHash = QString::number(qHash(localFilePath()), 16);
+    return QStringLiteral("%1/%2-%3-%4x%5.png")
+        .arg(cacheDir(), sourceHash, QString::number(index), QString::number(size.width()),
+             QString::number(size.height()));
 }
 
 void DynamicWallpaper::pruneCache()
@@ -285,8 +394,8 @@ QUrl DynamicWallpaper::frameUrl(int index)
         return {};
     }
 
-    const int maxSize = screenAwareMaxFrameSize();
-    const QString filePath = frameCachePath(index, maxSize);
+    const QSize frameSize = screenAwareFrameSize();
+    const QString filePath = frameCachePath(index, frameSize);
     if (isUsableCachedFrame(filePath)) {
         touchCachedFrame(filePath);
         const QUrl url = QUrl::fromLocalFile(filePath);
@@ -294,8 +403,8 @@ QUrl DynamicWallpaper::frameUrl(int index)
         return url;
     }
 
-    const QByteArray path = QFile::encodeName(m_source.toLocalFile());
-    const QImage image = decodeFrame(path, index, maxSize);
+    const QByteArray path = QFile::encodeName(localFilePath());
+    const QImage image = decodeFrame(path, index, frameSize);
     if (image.isNull()) {
         return {};
     }
@@ -315,12 +424,12 @@ void DynamicWallpaper::ensureTargetFrames()
         return;
     }
 
-    const int maxSize = screenAwareMaxFrameSize();
+    const QSize frameSize = screenAwareFrameSize();
     for (const int index : {m_targetBottom, m_targetTop}) {
         if (m_frameUrls.contains(index)) {
             continue;
         }
-        const QString filePath = frameCachePath(index, maxSize);
+        const QString filePath = frameCachePath(index, frameSize);
         if (isUsableCachedFrame(filePath)) {
             touchCachedFrame(filePath);
             m_frameUrls.insert(index, QUrl::fromLocalFile(filePath));
@@ -343,10 +452,10 @@ void DynamicWallpaper::startDecode(int index)
 {
     m_decodingIndex = index;
 
-    const int maxSize = screenAwareMaxFrameSize();
-    const QByteArray path = QFile::encodeName(m_source.toLocalFile());
+    const QSize frameSize = screenAwareFrameSize();
+    const QByteArray path = QFile::encodeName(localFilePath());
     const QString directory = cacheDir();
-    const QString filePath = frameCachePath(index, maxSize);
+    const QString filePath = frameCachePath(index, frameSize);
     const quint64 generation = m_generation;
 
     auto *watcher = new QFutureWatcher<QUrl>(this);
@@ -367,9 +476,9 @@ void DynamicWallpaper::startDecode(int index)
 
     // Decode off the GUI thread: a single 8K frame takes seconds on ARM.
     // Decodes are serialised (one in flight) to halve the transient 8K peak.
-    watcher->setFuture(QtConcurrent::run([path, index, directory, filePath, maxSize]() -> QUrl {
+    watcher->setFuture(QtConcurrent::run([path, index, directory, filePath, frameSize]() -> QUrl {
         QDir().mkpath(directory);
-        const QImage image = decodeFrame(path, index, maxSize);
+        const QImage image = decodeFrame(path, index, frameSize);
         if (image.isNull() || !saveFrameAtomically(image, filePath)) {
             return {};
         }
@@ -392,7 +501,7 @@ void DynamicWallpaper::tryApplySnapshot()
     emit snapshotChanged();
 }
 
-void DynamicWallpaper::setSource(const QUrl &source)
+void DynamicWallpaper::setSource(const QString &source)
 {
     if (m_source == source) {
         return;
@@ -423,19 +532,19 @@ void DynamicWallpaper::reload()
     m_targetTop = -1;
     setError({});
 
-    if (m_source.isEmpty() || !m_source.isLocalFile()
-        || !QFileInfo::exists(m_source.toLocalFile())) {
-        setError(QStringLiteral("Wallpaper not found: %1").arg(m_source.toString()));
+    if (m_source.isEmpty() || localFilePath().isEmpty()
+        || !QFileInfo::exists(localFilePath())) {
+        setError(QStringLiteral("Wallpaper not found: %1").arg(m_source));
         emit frameCountChanged();
         emit scheduleChanged();
         return;
     }
 
-    const QByteArray path = QFile::encodeName(m_source.toLocalFile());
+    const QByteArray path = QFile::encodeName(localFilePath());
     HeifContext context(heif_context_alloc(), heif_context_free);
     if (heif_context_read_from_file(context.get(), path.constData(), nullptr).code
         != heif_error_Ok) {
-        setError(QStringLiteral("Cannot read wallpaper: %1").arg(m_source.toString()));
+        setError(QStringLiteral("Cannot read wallpaper: %1").arg(m_source));
         emit frameCountChanged();
         emit scheduleChanged();
         return;

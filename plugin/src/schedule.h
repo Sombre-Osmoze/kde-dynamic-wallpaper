@@ -28,7 +28,7 @@ inline std::vector<Slot> sortedSlots(const QJsonArray &schedule)
 {
     std::vector<Slot> entries;
     entries.reserve(static_cast<size_t>(schedule.size()));
-    for (const QJsonValue &value : schedule) {
+    for (const auto &value : schedule) {
         const QJsonObject entry = value.toObject();
         entries.push_back({entry.value(QStringLiteral("t")).toDouble(),
                            entry.value(QStringLiteral("i")).toInt()});

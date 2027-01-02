@@ -6,6 +6,8 @@
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 
+#include <cstdint>
+
 /**
  * A cross-fade point between two frames.
  *
@@ -40,7 +42,7 @@ public:
 class DynamicWallpaper : public QObject {
     Q_OBJECT
     QML_ELEMENT
-    Q_PROPERTY(QUrl source READ source WRITE setSource NOTIFY sourceChanged)
+    Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(Mode mode READ mode WRITE setMode NOTIFY modeChanged)
     Q_PROPERTY(DynamicSnapshot snapshot READ snapshot NOTIFY snapshotChanged)
     Q_PROPERTY(int frameCount READ frameCount NOTIFY frameCountChanged)
@@ -48,7 +50,7 @@ class DynamicWallpaper : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
 
 public:
-    enum class Mode {
+    enum class Mode : std::uint8_t {
         Time,   // `ti` schedule, clock-based
         Solar,  // `si` schedule, sun-position-based (TODO: QtPositioning)
     };
@@ -56,8 +58,8 @@ public:
 
     explicit DynamicWallpaper(QObject *parent = nullptr);
 
-    QUrl source() const;
-    void setSource(const QUrl &source);
+    QString source() const;
+    void setSource(const QString &source);
 
     Mode mode() const;
     void setMode(Mode mode);
@@ -88,10 +90,11 @@ private:
     void tryApplySnapshot();
     void setError(const QString &error);
     QString cacheDir() const;
-    QString frameCachePath(int index, int maxSize) const;
+    QString localFilePath() const;
+    QString frameCachePath(int index, const QSize &size) const;
     void pruneCache();
 
-    QUrl m_source;
+    QString m_source;
     Mode m_mode = Mode::Time;
     DynamicSnapshot m_snapshot;
     int m_frameCount = 0;
