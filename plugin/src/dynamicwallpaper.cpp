@@ -532,6 +532,13 @@ void DynamicWallpaper::reload()
     m_targetTop = -1;
     setError({});
 
+    // Clear the current image so the old wallpaper isn't shown while the new
+    // one decodes.
+    m_snapshot.bottom = QUrl();
+    m_snapshot.top = QUrl();
+    m_snapshot.blendFactor = 0.0;
+    emit snapshotChanged();
+
     if (m_source.isEmpty() || localFilePath().isEmpty()
         || !QFileInfo::exists(localFilePath())) {
         setError(QStringLiteral("Wallpaper not found: %1").arg(m_source));
