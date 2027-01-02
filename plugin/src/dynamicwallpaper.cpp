@@ -307,7 +307,7 @@ DynamicWallpaper::DynamicWallpaper(QObject *parent)
     timer->start(60'000);
 }
 
-QString DynamicWallpaper::source() const { return m_source; }
+QUrl DynamicWallpaper::source() const { return m_source; }
 DynamicWallpaper::Mode DynamicWallpaper::mode() const { return m_mode; }
 bool DynamicWallpaper::crossfade() const { return m_crossfade; }
 DynamicSnapshot DynamicWallpaper::snapshot() const { return m_snapshot; }
@@ -333,17 +333,10 @@ QString DynamicWallpaper::cacheDir() const
         + QStringLiteral("/kde-dynamic-wallpaper");
 }
 
-// Accepts a plain local path (spaces and special characters preserved as-is),
-// a file:// URL (percent-decoded), or a ~/… path.
+// Resolve the source URL to a local file path.
 QString DynamicWallpaper::localFilePath() const
 {
-    if (m_source.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
-        return QUrl(m_source).toLocalFile();
-    }
-    if (m_source.startsWith(QStringLiteral("~/"))) {
-        return QDir::homePath() + m_source.mid(1);
-    }
-    return m_source;
+    return m_source.isLocalFile() ? m_source.toLocalFile() : QString();
 }
 
 QString DynamicWallpaper::frameCachePath(int index, const QSize &size) const
@@ -502,7 +495,7 @@ void DynamicWallpaper::tryApplySnapshot()
     emit snapshotChanged();
 }
 
-void DynamicWallpaper::setSource(const QString &source)
+void DynamicWallpaper::setSource(const QUrl &source)
 {
     if (m_source == source) {
         return;
@@ -550,9 +543,9 @@ void DynamicWallpaper::reload()
     m_snapshot.blendFactor = 0.0;
     emit snapshotChanged();
 
-    if (m_source.isEmpty() || localFilePath().isEmpty()
+    if (m_source.isEmpty() || !m_source.isLocalFile()
         || !QFileInfo::exists(localFilePath())) {
-        setError(QStringLiteral("Wallpaper not found: %1").arg(m_source));
+        setError(QStringLiteral("Wallpaper not found: %1").arg(m_source.toString()));
         emit frameCountChanged();
         emit scheduleChanged();
         return;
@@ -562,7 +555,7 @@ void DynamicWallpaper::reload()
     HeifContext context(heif_context_alloc(), heif_context_free);
     if (heif_context_read_from_file(context.get(), path.constData(), nullptr).code
         != heif_error_Ok) {
-        setError(QStringLiteral("Cannot read wallpaper: %1").arg(m_source));
+        setError(QStringLiteral("Cannot read wallpaper: %1").arg(m_source.toString()));
         emit frameCountChanged();
         emit scheduleChanged();
         return;

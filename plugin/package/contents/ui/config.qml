@@ -8,28 +8,28 @@ import org.osmoze.plasma.wallpapers.dynamic 1.0
 Kirigami.FormLayout {
     id: root
 
-    property alias cfg_Image: imageUrl.text
+    property string cfg_Image
     property alias cfg_FillMode: fillModeCombo.currentIndex
     property alias cfg_Crossfade: crossfadeCheckBox.checked
 
     // Live preview engine — decodes the current frame off the GUI thread.
     DynamicWallpaper {
         id: preview
-        source: imageUrl.text
+        source: root.cfg_Image
     }
 
     RowLayout {
-        Kirigami.FormData.label: i18n("macOS wallpaper (.heic):")
+        Kirigami.FormData.label: i18n("Wallpaper:")
         spacing: Kirigami.Units.smallSpacing
 
-        TextField {
-            id: imageUrl
-            Layout.fillWidth: true
-            placeholderText: i18n("Path to a macOS dynamic wallpaper")
-        }
         Button {
             text: i18n("Choose…")
             onClicked: fileDialog.open()
+        }
+        Label {
+            Layout.fillWidth: true
+            elide: Text.ElideMiddle
+            text: root.cfg_Image
         }
     }
 
@@ -61,6 +61,6 @@ Kirigami.FormLayout {
         id: fileDialog
         title: i18n("Choose a macOS dynamic wallpaper")
         nameFilters: [i18n("Dynamic wallpapers (*.heic *.heif)"), i18n("All files (*)")]
-        onAccepted: imageUrl.text = fileDialog.selectedFile.toLocalFile()
+        onAccepted: root.cfg_Image = fileDialog.selectedFile.toString()
     }
 }

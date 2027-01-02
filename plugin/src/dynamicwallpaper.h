@@ -42,7 +42,7 @@ public:
 class DynamicWallpaper : public QObject {
     Q_OBJECT
     QML_ELEMENT
-    Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
+    Q_PROPERTY(QUrl source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(Mode mode READ mode WRITE setMode NOTIFY modeChanged)
     Q_PROPERTY(bool crossfade READ crossfade WRITE setCrossfade NOTIFY crossfadeChanged)
     Q_PROPERTY(DynamicSnapshot snapshot READ snapshot NOTIFY snapshotChanged)
@@ -59,8 +59,8 @@ public:
 
     explicit DynamicWallpaper(QObject *parent = nullptr);
 
-    QString source() const;
-    void setSource(const QString &source);
+    QUrl source() const;
+    void setSource(const QUrl &source);
 
     Mode mode() const;
     void setMode(Mode mode);
@@ -99,7 +99,7 @@ private:
     QString frameCachePath(int index, const QSize &size) const;
     void pruneCache();
 
-    QString m_source;
+    QUrl m_source;
     Mode m_mode = Mode::Time;
     bool m_crossfade = true;
     DynamicSnapshot m_snapshot;
